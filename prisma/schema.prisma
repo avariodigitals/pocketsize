@@ -1,0 +1,765 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  passwordHash  String?
+  name          String?
+  role          UserRole
+  status        UserStatus @default(PENDING_ONBOARDING)
+  organizationId String?
+  emailVerified DateTime?
+  image         String?
+  totpSecret    String?
+  totpEnabled   Boolean  @default(false)
+  totpVerified  Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  createdBy     String?
+
+  organization  Organization? @relation(fields: [organizationId], references: [id])
+  requests      ProcurementRequest[]
+  auditLogs     AuditLog[]
+  timelineEvents TimelineEvent[]
+  approvals     Approval[]
+  accounts      Account[]
+  sessions      Session[]
+  orderPayments OrderPayment[]
+  credits       CustomerCredit[]
+  referralsMade Referral[] @relation("Referrer")
+  referralsReceived Referral[] @relation("Referred")
+
+  @@index([organizationId])
+  @@index([role])
+  @@index([status])
+}
+
+model Organization {
+  id            String   @id @default(cuid())
+  type          OrgType
+  name          String
+  slug          String   @unique
+  status        OrgStatus @default(PENDING_VERIFICATION)
+  metadata      Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  users         User[]
+  requests      ProcurementRequest[]
+  quotes        Quote[]
+  dispatches    Dispatch[]
+  integrations  OrganizationIntegration[]
+
+  @@index([type])
+  @@index([status])
+}
+
+model ProcurementRequest {
+  id            String   @id @default(cuid())
+  customerId    String
+  orgId         String
+  title         String
+  description   String
+  budgetTotal   Decimal  @db.Decimal(12, 2)
+  budgetCurrency String  @default("USD")
+  items         Json
+  status        RequestStatus @default(DRAFT)
+  priority      Priority @default(MEDIUM)
+  deadline      DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  createdBy     String
+
+  customer      User     @relation(fields: [customerId], references: [id])
+  organization  Organization @relation(fields: [orgId], references: [id])
+  budgetAnalysis BudgetAnalysis?
+  quotes        Quote[]
+
+  @@index([orgId, status, createdAt])
+  @@index([customerId, status])
+}
+
+model BudgetAnalysis {
+  id            String   @id @default(cuid())
+  requestId     String   @unique
+  feasibility   Feasibility
+  confidence    Float
+  riskFlags     Json
+  recommendedBudget Decimal? @db.Decimal(12, 2)
+  aiRationale   String   @db.Text
+  modelVersion  String
+  createdAt     DateTime @default(now())
+  createdBy     String
+
+  request       ProcurementRequest @relation(fields: [requestId], references: [id])
+}
+
+model Quote {
+  id            String   @id @default(cuid())
+  requestId     String
+  supplierId    String
+  supplierOrgId String
+  status        QuoteStatus @default(SUBMITTED)
+  totalPrice    Decimal  @db.Decimal(12, 2)
+  currency      String
+  validUntil    DateTime
+  terms         String?  @db.Text
+  marginPercent Decimal  @db.Decimal(5, 2)
+  pocketSizePrice Decimal @db.Decimal(12, 2)
+  approvedAt    DateTime?
+  approvedBy    String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  createdBy     String
+
+  // Phase A2: Unit economics breakdown
+  supplierSubtotal  Decimal  @db.Decimal(12, 2) // sum of item costs
+  deliveryAllocation  Decimal  @db.Decimal(12, 2) @default(0)
+  riskBuffer        Decimal  @db.Decimal(12, 2) @default(0)
+  categoryMultiplier Decimal  @db.Decimal(5, 2) @default(1.0)
+  netProfit         Decimal? @db.Decimal(12, 2)
+  netMarginPercent  Decimal? @db.Decimal(5, 2)
+  budgetVariancePercent Decimal? @db.Decimal(5, 2)
+  riskScore         Int?
+  approvalRequired  String?  // single, dual, triple, override
+  overrideReason  String?  @db.Text
+  overriddenBy    String?
+  overriddenAt    DateTime?
+
+  request       ProcurementRequest @relation(fields: [requestId], references: [id])
+  supplierOrg   Organization @relation(fields: [supplierOrgId], references: [id])
+  items         QuoteItem[]
+  payments      Payment[]
+  orderPayments OrderPayment[]
+  financialDecisions FinancialDecision[]
+
+  @@index([requestId, status])
+  @@index([supplierOrgId, status])
+}
+
+model QuoteItem {
+  id            String   @id @default(cuid())
+  quoteId       String
+  name          String
+  description   String?
+  quantity      Int
+  unitPrice     Decimal  @db.Decimal(12, 2)
+  totalPrice    Decimal  @db.Decimal(12, 2)
+  availability  String?
+  createdAt     DateTime @default(now())
+
+  quote         Quote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+}
+
+model Approval {
+  id            String   @id @default(cuid())
+  type          ApprovalType
+  entityType    String
+  entityId      String
+  approverId    String
+  decision      Decision @default(PENDING)
+  rationale     String?  @db.Text
+  createdAt     DateTime @default(now())
+  decidedAt     DateTime?
+
+  approver      User @relation(fields: [approverId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([approverId, decision])
+}
+
+model Dispatch {
+  id            String   @id @default(cuid())
+  quoteId       String   @unique
+  partnerId     String
+  partnerOrgId  String
+  status        DispatchStatus @default(PENDING)
+  trackingRef   String?
+  scheduledAt   DateTime?
+  deliveredAt   DateTime?
+  proofPhotos   String[]
+  customerRating Int?
+  customerFeedback String? @db.Text
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  createdBy     String
+
+  partnerOrg    Organization @relation(fields: [partnerOrgId], references: [id])
+
+  @@index([partnerOrgId, status])
+  @@index([partnerId, status])
+}
+
+model Payment {
+  id            String   @id @default(cuid())
+  type          PaymentType
+  quoteId       String?
+  amount        Decimal  @db.Decimal(12, 2)
+  currency      String
+  status        PaymentStatus @default(PENDING)
+  stripePaymentIntentId String?
+  metadata      Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  createdBy     String
+
+  quote         Quote? @relation(fields: [quoteId], references: [id])
+
+  @@index([quoteId])
+  @@index([status])
+}
+
+model Complaint {
+  id            String   @id @default(cuid())
+  reporterId    String
+  type          ComplaintType
+  severity      Severity @default(MEDIUM)
+  description   String   @db.Text
+  evidenceUrls  String[]
+  status        ComplaintStatus @default(OPEN)
+  resolution    String?  @db.Text
+  resolvedAt    DateTime?
+  assignedTo    String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([reporterId])
+  @@index([status])
+  @@index([assignedTo])
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  actorId       String?
+  actorType     String
+  action        String
+  entityType    String
+  entityId      String
+  beforeState   Json?
+  afterState    Json?
+  ipAddress     String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+
+  actor         User? @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+}
+
+model TimelineEvent {
+  id            String   @id @default(cuid())
+  entityType    String
+  entityId      String
+  eventType     String
+  metadata      Json?
+  createdBy     String?
+  createdAt     DateTime @default(now())
+
+  actor         User? @relation(fields: [createdBy], references: [id])
+
+  @@index([entityType, entityId, createdAt])
+}
+
+model StateTransition {
+  id            String   @id @default(cuid())
+  entityType    String
+  entityId      String
+  fromState     String
+  toState       String
+  trigger       String
+  actorId       String?
+  actorType     String
+  actorRole     String?
+  metadata      Json?
+  createdAt     DateTime @default(now())
+
+  @@index([entityType, entityId, createdAt])
+  @@index([entityType, fromState, toState])
+}
+
+model Setting {
+  id            String   @id @default(cuid())
+  key           String
+  value         String   @db.Text
+  type          SettingType
+  scope         SettingScope @default(GLOBAL)
+  scopeId       String?
+  description   String?
+  isEncrypted   Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  updatedBy     String
+
+  @@unique([key, scope, scopeId])
+  @@index([key])
+  @@index([scope, scopeId])
+}
+
+model AiInteractionLog {
+  id          String   @id @default(cuid())
+  requestId   String?
+  prompt      String   @db.Text
+  response    String   @db.Text
+  model       String
+  tokensUsed  Int?
+  latencyMs   Int?
+  createdAt   DateTime @default(now())
+
+  @@index([requestId])
+  @@index([createdAt])
+}
+
+model AnalyticsEvent {
+  id          String   @id @default(cuid())
+  eventType   String
+  pagePath    String
+  referrer    String?
+  userAgent   String?
+  ipHash      String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([eventType, createdAt])
+  @@index([pagePath, createdAt])
+}
+
+model OrganizationIntegration {
+  id            String   @id @default(cuid())
+  orgId         String
+  provider      String
+  config        Json
+  status        String   @default("active")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  organization  Organization @relation(fields: [orgId], references: [id])
+
+  @@index([orgId, provider])
+}
+
+model MarginHold {
+  id            String   @id @default(cuid())
+  quoteId       String   @unique
+  amount        Decimal  @db.Decimal(12, 2)
+  status        String   @default("held")
+  stripeTransferId String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([quoteId])
+  @@index([status])
+}
+
+model Invoice {
+  id            String   @id @default(cuid())
+  type          String
+  entityId      String
+  entityType    String
+  amount        Decimal  @db.Decimal(12, 2)
+  currency      String
+  status        String   @default("pending")
+  lineItems     Json
+  dueDate       DateTime?
+  paidAt        DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([entityType, entityId])
+  @@index([status])
+}
+
+model FinancialDecision {
+  id            String   @id @default(cuid())
+  quoteId       String
+  transactionId String   @unique @default(cuid())
+  entityType    String   // "Quote"
+  entityId      String   // quoteId (redundant for index)
+  eventType     String   // MARGIN_CALCULATED, QUOTE_APPROVED, OVERRIDE_APPROVED, etc.
+  beforeState   Json?
+  afterState    Json?
+  actorId       String
+  actorRole     String
+  rationale     String?  @db.Text
+  ipAddress     String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+
+  quote         Quote    @relation(fields: [quoteId], references: [id])
+
+  @@index([quoteId])
+  @@index([entityType, entityId])
+  @@index([transactionId])
+  @@index([createdAt])
+}
+
+// ── Financial Architecture V1 ──
+
+// Layer 1: Order Payments (customer-facing)
+model OrderPayment {
+  id                String        @id @default(cuid())
+  customerId        String
+  quoteId           String
+  amount            Decimal       @db.Decimal(12, 2)
+  currency          String
+  type              OrderPaymentType
+  status            OrderPaymentStatus @default(PENDING)
+  gatewayRef        String?       // Paystack / Stripe reference
+  gateway           String?       // "paystack", "stripe"
+  metadata          Json?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  customer          User          @relation(fields: [customerId], references: [id])
+  quote             Quote         @relation(fields: [quoteId], references: [id])
+
+  @@index([customerId, status])
+  @@index([quoteId, status])
+  @@index([gatewayRef])
+}
+
+// Layer 2: Credits & Rewards (customer-facing)
+model CustomerCredit {
+  id                String        @id @default(cuid())
+  customerId        String
+  type              CreditType
+  amount            Decimal       @db.Decimal(12, 2)
+  currency          String
+  status            CreditStatus  @default(PENDING)
+  sourceType        String        // "refund", "referral", "promotional", "manual"
+  sourceId          String?       // reference to related entity
+  description       String?
+  withdrawnAt       DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  customer          User          @relation(fields: [customerId], references: [id])
+
+  @@index([customerId, status])
+  @@index([customerId, type])
+}
+
+// Referral System
+model Referral {
+  id                String        @id @default(cuid())
+  referrerId        String        // customer who shared
+  referredId        String?       // customer who signed up
+  code              String        @unique
+  status            ReferralStatus @default(PENDING)
+  rewardType        String?       // "fixed", "percentage", "points"
+  rewardAmount      Decimal?      @db.Decimal(12, 2)
+  rewardPercent     Decimal?      @db.Decimal(5, 2)
+  rewardPoints      Int?
+  qualifiedAt       DateTime?     // when referred user completed paid order
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  referrer          User          @relation("Referrer", fields: [referrerId], references: [id])
+  referred          User?         @relation("Referred", fields: [referredId], references: [id])
+
+  @@index([referrerId, status])
+  @@index([referredId])
+  @@index([code])
+}
+
+// Order Confirmation (ops uploads product evidence before dispatch)
+model OrderConfirmation {
+  id                String    @id @default(cuid())
+  quoteId           String    @unique
+  requestId         String
+  photos            Json      // array of image URLs
+  quantityVerified  Boolean   @default(false)
+  quantityNotes     String?
+  supplierConfirmed Boolean   @default(false)
+  supplierNotes     String?
+  specifications    Json?     // key-value of spec checks
+  notes             String?   @db.Text
+  uploadedBy        String
+  uploadedAt        DateTime  @default(now())
+  customerApprovedAt DateTime?
+  customerApprovedBy String?
+  customerNotes     String?
+  status            OrderConfirmationStatus @default(PENDING_REVIEW)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([quoteId])
+  @@index([requestId])
+  @@index([status])
+}
+
+enum OrderConfirmationStatus {
+  PENDING_REVIEW
+  CUSTOMER_APPROVED
+  CUSTOMER_REJECTED
+  CLARIFICATION_REQUESTED
+}
+
+// Layer 3: Internal Ledger (operations only)
+model LedgerEntry {
+  id                String        @id @default(cuid())
+  debitAccount      String        // e.g. "customer_payment", "supplier_payable"
+  creditAccount     String        // e.g. "revenue", "cash"
+  amount            Decimal       @db.Decimal(12, 2)
+  currency          String
+  entryType         LedgerEntryType
+  referenceId       String?       // links to OrderPayment, CustomerCredit, etc.
+  referenceType     String?       // "OrderPayment", "CustomerCredit"
+  description       String?
+  metadata          Json?
+  approvedBy        String?
+  approvedAt        DateTime?
+  createdAt         DateTime      @default(now())
+
+  @@index([entryType, createdAt])
+  @@index([referenceId, referenceType])
+  @@index([debitAccount, createdAt])
+  @@index([creditAccount, createdAt])
+}
+
+enum UserRole {
+  CUSTOMER
+  OPS_MANAGER
+  OPS_ADMIN
+  SUPPLIER
+  DISPATCH
+  SUPER_ADMIN
+}
+
+enum UserStatus {
+  PENDING_ONBOARDING
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum OrgType {
+  CUSTOMER
+  SUPPLIER
+  DISPATCH
+}
+
+enum OrgStatus {
+  PENDING_VERIFICATION
+  VERIFIED
+  SUSPENDED
+}
+
+enum RequestStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  PUBLISHED
+  QUOTES_RECEIVED
+  QUOTE_APPROVED
+  PAYMENT_HELD          // deposit paid, procurement begins
+  IN_FULFILLMENT        // procurement in progress
+  ORDER_CONFIRMED       // ops uploaded confirmation, awaiting customer review
+  PENDING_BALANCE       // customer confirmed, awaiting balance payment
+  BALANCE_PAID          // balance received, ready for dispatch
+  DISPATCHED
+  DELIVERED
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum Feasibility {
+  FEASIBLE
+  MARGINAL
+  INFEASIBLE
+}
+
+enum QuoteStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  EXPIRED
+  WITHDRAWN
+}
+
+enum ApprovalType {
+  QUOTE
+  SUPPLIER_ASSIGNMENT
+  DISPATCH_ASSIGNMENT
+  MARGIN_OVERRIDE
+  PAYMENT
+}
+
+enum Decision {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum DispatchStatus {
+  PENDING
+  ASSIGNED
+  SCHEDULED
+  IN_TRANSIT
+  DELIVERED
+  FAILED
+}
+
+enum PaymentType {
+  DEPOSIT
+  SUPPLIER_PAYOUT
+  REFUND
+  PLATFORM_FEE
+}
+
+enum PaymentStatus {
+  PENDING
+  HELD
+  CAPTURED
+  FAILED
+  REFUNDED
+}
+
+enum ComplaintType {
+  DELIVERY
+  QUALITY
+  BILLING
+  COMMUNICATION
+}
+
+enum Severity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum ComplaintStatus {
+  OPEN
+  INVESTIGATING
+  ESCALATED
+  RESOLVED
+  CLOSED
+}
+
+enum SettingType {
+  STRING
+  NUMBER
+  BOOLEAN
+  JSON
+}
+
+enum SettingScope {
+  GLOBAL
+  ORG
+  USER
+}
+
+// ── Financial Enums V1 ──
+
+enum OrderPaymentType {
+  DEPOSIT
+  BALANCE
+  FULL
+  ADDITIONAL
+}
+
+enum OrderPaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCESSFUL
+  FAILED
+  PARTIALLY_PAID
+  FULLY_PAID
+  REFUNDED
+  CANCELLED
+}
+
+enum CreditType {
+  REFUND
+  REFERRAL
+  PROMOTIONAL
+  MANUAL
+  REVERSAL
+}
+
+enum CreditStatus {
+  PENDING
+  AVAILABLE
+  WITHDRAWN
+  EXPIRED
+  CANCELLED
+}
+
+enum ReferralStatus {
+  PENDING
+  SIGNED_UP
+  QUALIFIED
+  REWARDED
+  EXPIRED
+}
+
+enum LedgerEntryType {
+  PAYMENT_RECEIVED
+  DEPOSIT_RECEIVED
+  BALANCE_RECEIVED
+  REFUND_CREDITED
+  REFUND_WITHDRAWN
+  REFERRAL_REWARD
+  REFERRAL_WITHDRAWN
+  SUPPLIER_SETTLEMENT
+  DISPATCH_SETTLEMENT
+  REVENUE_RECOGNIZED
+  MANUAL_ADJUSTMENT
+  REVERSAL
+}
